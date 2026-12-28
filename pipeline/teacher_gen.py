@@ -38,7 +38,7 @@ def main():
               enable_prefix_caching=True)
     sp = SamplingParams(temperature=float(os.environ.get('TEMP', 0.7)), top_p=0.9, max_tokens=int(os.environ.get('MAX_TOKENS', 1536)), logprobs=K)
     res = llm.generate(prompts, sp)
-    P, O, TI, TL, off, meta = [], [], [], [], [0], []
+    P, O, TI, TL, _off, meta = [], [], [], [], [0], []
     for r, p, g in zip(rows, prompts, res):
         o = g.outputs[0]
         if o.finish_reason != 'stop' or not o.token_ids:
@@ -51,13 +51,16 @@ def main():
                 ti[t, j], tl[t, j] = tid, max(lp.logprob, -1e4)
         P.append(np.asarray(p['prompt_token_ids'], np.int32)); O.append(np.asarray(o.token_ids, np.int32)); TI.append(ti); TL.append(tl)
         meta.append({'id': r['id'], 'domain': r.get('domain'), 'text': o.text, 'n_prompt': len(P[-1]), 'n_out': len(O[-1])})
+    if not P:
+        sys.exit(f'TEACHER PART {part}: no finished answer in {len(rows)}')
     po = np.cumsum([0] + [len(x) for x in P]); oo = np.cumsum([0] + [len(x) for x in O])
-    np.savez(f'{out}/part{part}.npz.tmp.npz', prompt=np.concatenate(P), out=np.concatenate(O), topk_ids=np.concatenate(TI),
+    tmp = f'{out}/tmp.part{part}.npz'  # not part*.npz: a file cut off by a kill must not be picked up as training data
+    np.savez(tmp, prompt=np.concatenate(P), out=np.concatenate(O), topk_ids=np.concatenate(TI),
              topk_lp=np.concatenate(TL), prompt_off=po, out_off=oo)
     with open(f'{out}/part{part}.jsonl', 'w') as f:
         for m in meta:
             f.write(json.dumps(m, ensure_ascii=False) + '\n')
-    os.replace(f'{out}/part{part}.npz.tmp.npz', f'{out}/part{part}.npz')
+    os.replace(tmp, f'{out}/part{part}.npz')
     print(f'TEACHER PART {part}: {len(meta)} of {len(rows)} answers kept, {int(oo[-1])} answer tokens')
 
 

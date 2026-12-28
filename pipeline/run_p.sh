@@ -14,7 +14,6 @@ tr_() { # tr_ NAME STUDENT DATA LR
 }
 ev() { [ -s $CP/runs/$1/RESULT.json ] || THINK=1 bash $CP/8b/bin/eval.sh $1 $2 || log "eval $1 failed"; stop_all; }
 score() { python3 $CP/8b/bin/score.py $CP/runs/$1/RESULT.json; }
-results() { python3 $CP/8b/bin/report.py > $CP/8b/final/RESULTS.md; ( unset HF_HUB_OFFLINE; export HF_HOME=$CP/hf; hf upload VaibhavKKM/hpc-assistant-qwen3-8b $CP/8b/final/RESULTS.md RESULTS.md --repo-type model >> $CP/8b/logs/final.log 2>&1 && log "results uploaded" ); }
 round_() { # round_ NAME STUDENT DATA LR
     tr_ e9_$1 $2 $3 $4 || { log "round $1 failed"; return; }
     ev e9_$1_on $X/e9_$1/model; local a=$(score e9_$1_on); log "round $1 first score $a"; results
@@ -26,7 +25,7 @@ round_() { # round_ NAME STUDENT DATA LR
 }
 best() { if [ -s $CP/8b/WINNER ]; then echo $X/$(cat $CP/8b/WINNER)/model; else echo "$1"; fi; }
 S=$(best $X/e8_all/model); T=$X/self_think; mkdir -p $T/teacher
-[ -s $T/prompts.jsonl ] || grep -viE 'scicomp\.aalto|aaltoscicomp|aalto triton' $CP/exp/kd3/prompts.jsonl | shuf --random-source=<(yes) | head -24000 > $T/prompts.jsonl
+[ -s $T/prompts.jsonl ] || grep -viE 'scicomp\.aalto|aaltoscicomp|aalto triton|open-mpi\.org|open-mpi/ompi|cuda-samples|cuda_samples' $CP/exp/kd3/prompts.jsonl | shuf --random-source=<(yes) | head -24000 > $T/prompts.jsonl
 stop=$(( $(date +%s) + 3600 )); P=48
 for g in 0 1 2 3 4 5 6 7; do
     CUDA_VISIBLE_DEVICES=$g TP=1 MIN_ANSWERS=0 python $CP/8b/bin/teacher_gen2.py $T/prompts.jsonl $T/teacher $g 8 $P $S $M/r27 $stop >> $CP/8b/logs/self_think_$g.log 2>&1 &

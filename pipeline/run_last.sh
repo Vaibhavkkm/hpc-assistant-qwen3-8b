@@ -10,6 +10,5 @@ ev() { [ -s $CP/runs/$1/RESULT.json ] || THINK=1 bash $CP/8b/bin/eval.sh $1 $2 |
 bash $CP/8b/bin/finalize.sh
 RAG_VARIANT=f ev e8_f_on $X/e8_all/model
 [ -s $D/model.safetensors ] && RAG_VARIANT=f ev e8_soup_f_on $D
-python3 $CP/8b/bin/report.py > $CP/8b/final/RESULTS.md
-( unset HF_HUB_OFFLINE; export HF_HOME=$CP/hf; hf upload VaibhavKKM/hpc-assistant-qwen3-8b $CP/8b/final/RESULTS.md RESULTS.md --repo-type model >> $CP/8b/logs/final.log 2>&1 && log "results uploaded" )
+results
 log "8B LAST DONE"

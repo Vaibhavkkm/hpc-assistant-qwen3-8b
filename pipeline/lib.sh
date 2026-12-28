@@ -39,3 +39,10 @@ wait_models() {
     grep -q FAIL $CP/dl.log && { log "STOP: a model download failed: $(grep FAIL $CP/dl.log)"; return 1; }
     return 0
 }
+# results: write the table of all runs and upload it; a failed report must not replace the published one
+results() {
+    python3 $CP/8b/bin/report.py > $CP/8b/final/RESULTS.new 2>> $CP/8b/logs/final.log || { log "report failed, RESULTS.md kept"; return 1; }
+    mv $CP/8b/final/RESULTS.new $CP/8b/final/RESULTS.md
+    ( unset HF_HUB_OFFLINE; export HF_HOME=$CP/hf; hf upload VaibhavKKM/hpc-assistant-qwen3-8b $CP/8b/final/RESULTS.md RESULTS.md --repo-type model >> $CP/8b/logs/final.log 2>&1 ) \
+        && log "results uploaded" || log "results upload failed"
+}

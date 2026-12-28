@@ -1,7 +1,7 @@
 """Answer the three test sets (v2, v3, d1) with one served model, the app's prompt (RAG_VARIANT, default e) and
-ANSWER_MAX_TOKENS (default 1,536), greedy, thinking off: research/rag65/answer.py's rag arm, for any endpoint.
+ANSWER_MAX_TOKENS (default 1,536), greedy, thinking off or on (THINK=1): research/rag65/answer.py's rag arm, for any endpoint.
 
-usage: answer.py ENDPOINT SERVED OUT_DIR ARM    writes OUT_DIR/{v2,v3,d1}__ARM.jsonl (resumable)
+usage: answer.py ENDPOINT SERVED OUT_DIR ARM    writes OUT_DIR/{v2,v3,d1}__ARM.jsonl (resumable); exit 1 while an answer is missing
 """
 import json
 import os
@@ -32,19 +32,23 @@ def ask(q):
             req = Request(endpoint.rstrip('/') + '/chat/completions', json.dumps(body).encode(), {'Content-Type': 'application/json'})
             with urlopen(req, timeout=900) as r:
                 c = json.loads(r.read())['choices'][0]
-                text = c['message']['content']
+                text = c['message']['content'] or ''
                 if THINK:
                     text = text.split('</think>')[-1].strip() if '</think>' in text else NO_ANSWER
-                return text, c.get('finish_reason')
+                return text if text.strip() else '[no answer: empty reply]', c.get('finish_reason')
         except Exception:
             pass
     return None, None
 
 
+complete = True
 for label, path in [('v2', 'data/eval/eval_all_v2.jsonl'), ('v3', 'data/eval/eval_v3.jsonl'), ('d1', 'data/eval/dataset_v1/development_normal.jsonl')]:
     rows = [json.loads(x) for x in Path(path).read_text().splitlines()]
     dest = out / f'{label}__{arm}.jsonl'
-    done = {json.loads(x)['id'] for x in dest.read_text().splitlines()} if dest.exists() else set()
+    if dest.exists():  # a killed run can leave half a line: the next row must not be glued onto it
+        old = dest.read_text()
+        dest.write_text(old[:old.rfind('\n') + 1])
+    done = {json.loads(x)['id'] for x in dest.open()} if dest.exists() else set()
     todo = [r for r in rows if r['id'] not in done]
 
     def one(r):
@@ -55,4 +59,7 @@ for label, path in [('v2', 'data/eval/eval_all_v2.jsonl'), ('v3', 'data/eval/eva
         for res in ex.map(one, todo):
             if res:
                 f.write(json.dumps(res) + '\n')
-    print(label, arm, sum(1 for _ in dest.open()), 'of', len(rows), flush=True)
+    n = sum(1 for _ in dest.open())
+    complete &= n == len(rows)
+    print(label, arm, n, 'of', len(rows), flush=True)
+sys.exit(not complete)
