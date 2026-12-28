@@ -8,7 +8,6 @@ import shutil
 import sys
 from pathlib import Path
 
-import torch
 from safetensors.torch import load_file, save_file
 
 out, models = Path(sys.argv[1]), [Path(m) for m in sys.argv[2:]]
@@ -24,10 +23,11 @@ for m in models:
         for k, v in sd.items():
             acc[k] += v.float()
     print('added', m, flush=True)
-save_file({k: (v / len(models)).to(dtypes[k]).contiguous() for k, v in acc.items()}, str(out / 'model.safetensors'),
-          metadata={'format': 'pt'})
 for f in models[0].iterdir():
     if f.name not in ('model.safetensors', 'KD_TRAIN.json'):
         shutil.copy2(f, out / f.name)
-(out / 'SOUP.json').write_text(json.dumps({'models': [str(m) for m in models]}, indent=1))
+(out / 'SOUP.json').write_text(json.dumps({'models': ['/'.join(m.parts[-2:]) for m in models]}, indent=1))
+part = out / 'soup.part'  # renamed when complete: run_last.sh takes an existing model.safetensors as finished
+save_file({k: (v / len(models)).to(dtypes[k]).contiguous() for k, v in acc.items()}, str(part), metadata={'format': 'pt'})
+part.replace(out / 'model.safetensors')
 print('soup saved', out)

@@ -28,7 +28,7 @@ primary() {
 }
 gen_teacher() { # gen_teacher MODEL G TP: 0 when enough answers exist
     local T=$X/thk_$1 N P rc=0 pids=(); mkdir -p $T/teacher
-    [ -s $T/prompts.jsonl ] || cat $CP/exp/kd1/prompts.jsonl $CP/exp/kd2/prompts.jsonl | grep -viE 'scicomp\.aalto|aaltoscicomp|aalto triton' | shuf --random-source=<(yes) > $T/prompts.jsonl
+    [ -s $T/prompts.jsonl ] || cat $CP/exp/kd1/prompts.jsonl $CP/exp/kd2/prompts.jsonl | grep -viE 'scicomp\.aalto|aaltoscicomp|aalto triton|open-mpi\.org|open-mpi/ompi|cuda-samples|cuda_samples' | shuf --random-source=<(yes) > $T/prompts.jsonl
     N=$(wc -l < $T/prompts.jsonl); P=$(( N / 500 ))   # small parts: a stopped run keeps a uniform sample
     local stop=$(( $(date +%s) + 8 * 3600 )); [ $stop -gt $GEN_LAST ] && stop=$GEN_LAST
     for g in $(seq 0 $(($2 - 1))); do
@@ -54,6 +54,7 @@ thinking() {
     for f in $T/teacher/part*.npz; do b=$(basename $f .npz); ln -sf $f $U/part_thk_${b#part}.npz; ln -sf ${f%.npz}.jsonl $U/part_thk_${b#part}.jsonl; done
     for i in 0 7 14 21 28 35; do f=$(ls $CP/exp/kdall/teacher/*.npz | sed -n "$((i + 1))p"); b=$(basename $f .npz); ln -sf $(readlink -f $f) $U/$b.npz; ln -sf $(readlink -f ${f%.npz}.jsonl) $U/$b.jsonl; done
     local steps=$(python $CP/8b/bin/budget.py $CP/8b/logs/e8_all.train.log $CP/exp/kdall/teacher $U $(left $TRAIN_END))
+    [ "${steps:-0}" -gt 0 ] || { log "no step budget for the thinking training"; return; }  # empty would mean no limit
     log "thinking training: at most $steps steps"
     tr_ e8_both $X/e8_all/model $U $steps || return
     ev e8_both_on $X/e8_both/model 1; ev e8_both_off $X/e8_both/model

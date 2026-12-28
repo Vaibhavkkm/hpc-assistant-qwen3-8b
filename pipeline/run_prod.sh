@@ -3,7 +3,7 @@
 # (same questions and reviewer as the 4B 1.3 sweep eu2, real tool calls against this cluster's Slurm, actions declined).
 export NGPU=4
 source $HOME/cp/8b/bin/lib.sh; TASK=8b-prod; cd $CP
-BEST=$(sed -n 's/^FINAL_MODEL //p' $CP/8b/final/RESULTS.md | head -1); P=$CP/8b/prod; mkdir -p $P; log "product checks on $BEST"
+BEST=$(cat $CP/8b/final/FINAL_MODEL); [ -d "$BEST" ] || { log "STOP: no final model"; exit 1; }; P=$CP/8b/prod; mkdir -p $P; log "product checks on $BEST"
 push() { # summaries only: raw sweep rows hold live cluster details
     ( unset HF_HUB_OFFLINE; export HF_HOME=$CP/hf; mkdir -p $P/summary; cp -f $P/mentor/score.out $P/summary/mentor.txt 2>/dev/null
       for m in on off; do tail -3 $P/sweep_$m/out.txt > $P/summary/sweep_$m.txt 2>/dev/null; done

@@ -1,5 +1,6 @@
 """Gate before training 8B on the 4B teacher data: stored prompt ids + the no-think block must equal what 8B's own
-template produces with enable_thinking=False; the teacher answers must not hold think tokens; held-out families absent."""
+template produces with enable_thinking=False; the teacher answers must not hold think tokens; prompts that name a
+held-out family are counted, not refused."""
 import json, os, re, sys
 import numpy as np
 from transformers import AutoTokenizer
@@ -17,7 +18,7 @@ for e in ('kd1', 'kd2', 'kd3', 'kdreq'):
     for l in open(f'{D}/prompts.jsonl'):
         r = json.loads(l); rows[r['id']] = r['user']; n += 1; held += bool(HELD.search(r['user']))
     z = np.load(f'{D}/teacher/part0.npz'); meta = [json.loads(l) for l in open(f'{D}/teacher/part0.jsonl')]
-    po, oo = z['prompt_off'], z['out_off']; ok = 0; S = 300
+    po, oo = z['prompt_off'], z['out_off']; ok = 0; S = min(300, len(meta))
     for i in range(S):
         want = tok.apply_chat_template([{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': rows[meta[i]['id']]}], add_generation_prompt=True, tokenize=True, enable_thinking=False)
         want = list(want['input_ids'] if hasattr(want, 'keys') else want)

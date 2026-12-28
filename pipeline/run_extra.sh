@@ -15,6 +15,7 @@ round_() { # round_ NAME SETS...
     local D=$X/$n/data S=$X/$(best)/model; mkdir -p $D
     for e in "$@"; do for f in $CP/exp/$e/teacher/part*.npz; do b=$(basename $f .npz); ln -sf $f $D/part_${e}_${b#part}.npz; ln -sf ${f%.npz}.jsonl $D/part_${e}_${b#part}.jsonl; done; done
     local steps=$(python $CP/8b/bin/budget.py $CP/8b/logs/e8_both.train.log $X/thk_q397fp8/data $D $left)
+    [ "${steps:-0}" -gt 0 ] || { log "no step budget for $n"; return; }  # empty would mean no limit
     log "round $n from $S on $*: at most $steps steps, $left s"
     if [ ! -s $X/$n/model/KD_TRAIN.json ]; then
         for t in 1 2; do

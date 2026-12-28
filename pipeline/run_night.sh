@@ -14,7 +14,6 @@ tr_() { # tr_ NAME STUDENT DATA LR
 }
 ev() { [ -s $CP/runs/$1/RESULT.json ] || THINK=1 bash $CP/8b/bin/eval.sh $1 $2 || log "eval $1 failed"; stop_all; }
 score() { python3 $CP/8b/bin/score.py $CP/runs/$1/RESULT.json; }
-results() { python3 $CP/8b/bin/report.py > $CP/8b/final/RESULTS.md; ( unset HF_HUB_OFFLINE; export HF_HOME=$CP/hf; hf upload VaibhavKKM/hpc-assistant-qwen3-8b $CP/8b/final/RESULTS.md RESULTS.md --repo-type model >> $CP/8b/logs/final.log 2>&1 && log "results uploaded" ); }
 round_() { # round_ NAME STUDENT DATA LR
     tr_ e9_$1 $2 $3 $4 || { log "round $1 failed"; return; }
     ev e9_$1_on $X/e9_$1/model; local a=$(score e9_$1_on); log "round $1 first score $a"; results

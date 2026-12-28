@@ -1,0 +1,11 @@
+HPC Assistant 8B (VaibhavKKM/hpc-assistant-qwen3-8b)
+
+The model weights and GGUF files in this repository are licensed under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0):
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+The licence follows from the training data (see "Training data and licence" in README.md), which includes
+material under CC BY-NC-SA 4.0.
+
+The base model, Qwen/Qwen3-8B, is licensed under the Apache License 2.0:
+https://huggingface.co/Qwen/Qwen3-8B/blob/main/LICENSE
