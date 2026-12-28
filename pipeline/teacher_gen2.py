@@ -5,6 +5,7 @@ Same token ids as the student: top-20 log-probs (as teacher_gen.py). Other vocab
 for the student and stored as one-hot targets in the same format; the teacher then gives no soft probabilities.
 Stored prompts are always the student's ids ending in '<|im_start|>assistant\n<think>\n'. Exit 3: too slow to be useful.
 """
+import glob
 import json
 import os
 import sys
@@ -50,6 +51,7 @@ def main():
     llm = LLM(teacher, tensor_parallel_size=int(os.environ['TP']), max_model_len=16384, gpu_memory_utilization=0.90, enable_prefix_caching=True)
     sp = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=5632, skip_special_tokens=False, **({'logprobs': K} if same else {}))
     t0, kept = time.time(), 0
+    have = sum(1 for f in glob.glob(f'{out}/part*.jsonl') for _ in open(f))  # answers of an earlier, stopped run
     for part in range(rep, nparts, reps):
         if os.path.exists(f'{out}/part{part}.npz'):
             continue
@@ -68,6 +70,8 @@ def main():
             ids = student_ids(o.text, st, eos)
             if ids is None:
                 continue
+            if same and o.text.startswith('<think>'):
+                continue  # the stored prompt already opens the block: these ids would open it twice
             if same:
                 ids = list(o.token_ids)
                 ti = np.zeros((len(ids), K), np.int32)
@@ -83,14 +87,15 @@ def main():
         if not P:
             continue
         po = np.cumsum([0] + [len(x) for x in P]); oo = np.cumsum([0] + [len(x) for x in O])
-        np.savez(f'{out}/part{part}.tmp.npz', prompt=np.concatenate(P), out=np.concatenate(O), topk_ids=np.concatenate(TI), topk_lp=np.concatenate(TL), prompt_off=po, out_off=oo)
+        tmp = f'{out}/tmp.part{part}.npz'  # not part*.npz: a file cut off by a kill must not be picked up as training data
+        np.savez(tmp, prompt=np.concatenate(P), out=np.concatenate(O), topk_ids=np.concatenate(TI), topk_lp=np.concatenate(TL), prompt_off=po, out_off=oo)
         with open(f'{out}/part{part}.jsonl', 'w') as f:
             f.writelines(json.dumps(m, ensure_ascii=False) + '\n' for m in meta)
-        os.replace(f'{out}/part{part}.tmp.npz', f'{out}/part{part}.npz')
+        os.replace(tmp, f'{out}/part{part}.npz')
         kept += len(meta)
         el = time.time() - t0
         print(f'part {part}: {len(meta)} of {len(rows)} kept, {int(oo[-1])} tokens; {kept} answers in {el / 60:.0f} min', flush=True)
-        if kept and kept / el * max(deadline - t0, 1) * reps < MIN_ANSWERS and el > 2400:
+        if kept and have + kept / el * max(deadline - t0, 1) * reps < MIN_ANSWERS and el > 2400:
             print('too slow', flush=True)
             sys.exit(3)
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 [ "$1" = tc_480 ] && { echo "skip $1: no thinking mode, cannot be the thinking teacher"; exit 0; }
 [ -n "${EVAL_T:-}" ] || EVAL_T=1 exec timeout -k 60 ${EVAL_MAX:-7200} bash "$0" "$@"  # one eval never blocks the chain
-# Evaluate one 4B model like the Leonardo leaderboard (equal-1536, variant e, reviewed sets, 3 judges + majority) and
+# Evaluate one model like the Leonardo leaderboard (equal-1536, variant e, reviewed sets, 3 judges + majority) and
 # compare it question by question with round 27 + e. usage (inside the agent job): eval.sh NAME MODEL_DIR
 # GPUs: 0 candidate | 1 gpt-oss-20b | 2 Gemma 4 26B | 4-7 Qwen3-235B (FP8, TP4). Writes runs/NAME/RESULT.json.
 NAME=$1; MODEL=$2
@@ -15,8 +15,12 @@ done
 for j in judged judged_gemma judged_qwen; do mkdir -p $RUN/$j; cp -n $CP/runs/ref_r27e/$j/*__r27e__*.jsonl $RUN/$j/ 2>/dev/null; done
 log "answering with $MODEL"
 serve ${CAND_GPUS:-0} 8100 "$MODEL" cand --max-model-len ${CAND_LEN:-16384} --gpu-memory-utilization 0.85 ${CAND_ARGS:-} || exit 1
-python $CP/8b/bin/answer.py http://127.0.0.1:8100/v1 cand $A cand | tee -a $CP/logs/tasks.log
+for try in 1 2 3; do  # only the missing answers are asked again
+    python $CP/8b/bin/answer.py http://127.0.0.1:8100/v1 cand $A cand | tee -a $CP/logs/tasks.log; rc=${PIPESTATUS[0]}
+    [ $rc = 0 ] && break
+done
 stop_all
+[ $rc = 0 ] || { log "STOP: answers are missing"; exit 1; }  # a judge stops at a missing answer and drops the questions after it
 log "judging"
 J1=1 J2=2 JQ=4,5,6,7; [ $NGPU = 4 ] && J1=0 J2=1 JQ=2,3  # 4 GPUs: Qwen3-235B FP8 on TP2
 serve $J1 8101 $M/gptoss20 openai/gpt-oss-20b --max-model-len 32768 --gpu-memory-utilization 0.85 &
@@ -35,11 +39,19 @@ python research/rag65/majority.py $RUN > /dev/null
 for j in judged judged_gemma judged_qwen judged_majority; do
     python research/rag65/paired.py $RUN/$j $RUN/PAIRED_$j.json cand:r27e > /dev/null
 done
+rm -f $RUN/RESULT.json
 python - $RUN <<'PY' | tee -a $CP/logs/tasks.log
-import json, sys
+import json, os, sys
 run = sys.argv[1]
 res = {j: json.load(open(f'{run}/PAIRED_{j}.json')) for j in ('judged', 'judged_gemma', 'judged_qwen', 'judged_majority')}
 m = res['judged_majority']
+# a judge that died leaves fewer questions, which can raise the mean: no result then
+for j, pairs in res.items():
+    for l in ('v2', 'v3', 'd1'):
+        total = sum(1 for x in open(f"{os.environ['EVAL_DIR']}/{l}.jsonl") if x.strip())
+        got = pairs.get(f'{l}/cand-vs-r27e', {}).get('questions', 0)
+        if got < 0.97 * total:  # single invalid verdicts are normal
+            sys.exit(f'STOP: {j} has {got} of {total} questions of {l}')
 out = {'model': run.split('/')[-1],
        'majority': {l: {k: m[f'{l}/cand-vs-r27e'][k] for k in ('a', 'b', 'diff', 'paired_95')} for l in ('v2', 'v3', 'd1') if f'{l}/cand-vs-r27e' in m},
        'by_judge': {j: {l: res[j][f'{l}/cand-vs-r27e']['diff'] for l in ('v2', 'v3', 'd1') if f'{l}/cand-vs-r27e' in res[j]} for j in res}}
@@ -50,4 +62,5 @@ print('RESULT', json.dumps(out))
 PY
 # keep round 27's verdicts for the next evaluations (they then judge only the candidate)
 for j in judged judged_gemma judged_qwen; do mkdir -p $CP/runs/ref_r27e/$j; cp -n $RUN/$j/*__r27e__*.jsonl $CP/runs/ref_r27e/$j/ 2>/dev/null; done
+[ -s $RUN/RESULT.json ] || { log "STOP: no complete result"; exit 1; }
 log "DONE: $(cat $RUN/RESULT.json | tr -d '\n ' | cut -c1-300)"

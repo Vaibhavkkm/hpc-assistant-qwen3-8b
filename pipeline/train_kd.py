@@ -1,10 +1,11 @@
-"""Full-parameter distillation of the 4B student from teacher answers with top-20 log-probabilities (8 GPUs; data
+"""Full-parameter distillation of the student from teacher answers with top-20 log-probabilities (8 GPUs; data
 parallel with an explicit gradient all-reduce after each step's sequences).
 
 usage: torchrun --nproc_per_node 8 train_kd.py STUDENT_DIR DATA_DIR OUT_DIR
 Loss on answer tokens only: ALPHA * cross-entropy against the teacher's renormalised top-20 distribution +
 (1 - ALPHA) * cross-entropy on the teacher's sampled token. fp32 master weights, bf16 autocast, AdamW, cosine schedule.
-Env: ALPHA (0.8), LR (5e-6), EPOCHS (1), ACCUM (8 sequences per GPU per step), MAX_LEN (12288), SEED (0).
+Env: ALPHA (0.8), LR (5e-6), EPOCHS (1), ACCUM (8 sequences per GPU per step), MAX_LEN (12288), SEED (0), MAX_STEPS,
+PROMPT_SUFFIX, CKPT_DIR (resumable). Without a GPU it runs on the CPU, for the test in tests/.
 """
 import gc
 import glob
@@ -25,13 +26,16 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 student, data, out = sys.argv[1:4]
 ALPHA, LR = float(os.environ.get('ALPHA', 0.8)), float(os.environ.get('LR', 5e-6))
 EPOCHS, ACCUM = int(os.environ.get('EPOCHS', 1)), int(os.environ.get('ACCUM', 8))
+CKPT_EVERY = int(os.environ.get('CKPT_EVERY', 200))
 MAX_LEN, SEED = int(os.environ.get('MAX_LEN', 12288)), int(os.environ.get('SEED', 0))
 # The teacher prompts end in '<|im_start|>assistant\n' (4B template); Qwen3-8B with thinking off gets this block as well.
 SUFFIX = np.asarray(AutoTokenizer.from_pretrained(student).encode(os.environ.get('PROMPT_SUFFIX', ''), add_special_tokens=False), np.int32)
-dist.init_process_group('nccl')
+GPU = torch.cuda.is_available()
+dist.init_process_group('nccl' if GPU else 'gloo')
 rank, world = dist.get_rank(), dist.get_world_size()
-torch.cuda.set_device(int(os.environ['LOCAL_RANK']))
-dev = torch.device('cuda')
+if GPU:
+    torch.cuda.set_device(int(os.environ['LOCAL_RANK']))
+dev = torch.device('cuda' if GPU else 'cpu')
 
 # --- data: every (prompt, answer, top-k) triple from the teacher parts
 items = []
@@ -58,6 +62,8 @@ steps_per_epoch = len(order) // (world * ACCUM)
 if os.environ.get('MAX_STEPS'):  # time-boxed run: the cosine schedule still ends at the last step
     steps_per_epoch = min(steps_per_epoch, int(os.environ['MAX_STEPS']))
 total = steps_per_epoch * EPOCHS
+if total < 1:  # no time left or too little data: saving now would pass off the untrained student as a trained model
+    sys.exit(f'[kd] nothing to train: {len(items)} sequences, MAX_STEPS {os.environ.get("MAX_STEPS")!r}')
 if rank == 0:
     print(f'[kd] {len(items)} sequences, {world} GPUs x {ACCUM} accum, {total} optimizer steps, alpha {ALPHA}, lr {LR}', flush=True)
 
@@ -79,7 +85,7 @@ def loss_of(it):
     keep = max(0, len(p) + len(o) - MAX_LEN)  # drop the start of over-long prompts (rare)
     ids = torch.from_numpy(np.concatenate([p[keep:], o]).astype(np.int64)).to(dev)[None]
     n_p = len(p) - keep
-    with torch.autocast('cuda', dtype=torch.bfloat16):
+    with torch.autocast(dev.type, dtype=torch.bfloat16):
         h = model.model(input_ids=ids).last_hidden_state[0, n_p - 1: n_p - 1 + len(o)]
         logits = model.lm_head(h).float()
     logp = Fn.log_softmax(logits, -1)
@@ -92,8 +98,11 @@ def loss_of(it):
 
 # Resumable: a job that dies keeps its progress (the data order only depends on SEED).
 CKPT, start, skipped = os.environ.get('CKPT_DIR'), 0, 0
+PLAN = {'sequences': len(items), 'per_step': world * ACCUM, 'seed': SEED}  # these decide which sequences a step holds
 if CKPT and os.path.exists(f'{CKPT}/ckpt.pt'):
     ck = torch.load(f'{CKPT}/ckpt.pt', map_location='cpu', weights_only=False)
+    if ck.get('plan', PLAN) != PLAN:
+        sys.exit(f'[kd] {CKPT} belongs to another run ({ck["plan"]}, now {PLAN}): remove it or use another CKPT_DIR')
     model.load_state_dict(ck['model']); opt.load_state_dict(ck['opt']); sched.load_state_dict(ck['sched']); start = ck['step']
     del ck
     if rank == 0:
@@ -102,7 +111,7 @@ step, t0 = start, time.time()
 for ep in range(EPOCHS):
     rng.shuffle(order)
     for s in range(steps_per_epoch):
-        if ep == 0 and s < start:
+        if ep * steps_per_epoch + s < start:
             continue
         batch = order[(s * world + rank) * ACCUM:(s * world + rank + 1) * ACCUM]
         ntok = torch.tensor([sum(items[i][4] - items[i][3] for i in batch)], device=dev, dtype=torch.float32)
@@ -124,7 +133,10 @@ for ep in range(EPOCHS):
                 failed, l = False, None
                 gc.collect()
                 torch.cuda.empty_cache()
-        works = [dist.all_reduce(prm.grad, async_op=True) for prm in model.parameters() if prm.grad is not None]
+        for prm in model.parameters():  # every rank must reduce the same tensors, also one whose sequences were all skipped
+            if prm.grad is None:
+                prm.grad = torch.zeros_like(prm)
+        works = [dist.all_reduce(prm.grad, async_op=True) for prm in model.parameters()]
         for w in works:
             w.wait()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -135,12 +147,12 @@ for ep in range(EPOCHS):
             for _ in range(2):
                 (loss_of(longest)[0] / 1e6).backward()
             opt.zero_grad(set_to_none=True)
-            if rank == 0:
+            if rank == 0 and GPU:
                 print(f'[kd] longest sequence fits at MAX_LEN {MAX_LEN}: {torch.cuda.max_memory_allocated() / 2**30:.0f} GiB peak', flush=True)
-        if CKPT and step % 200 == 0:
+        if CKPT and step % CKPT_EVERY == 0:
             if rank == 0:
                 os.makedirs(CKPT, exist_ok=True)
-                torch.save({'model': model.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'step': step}, f'{CKPT}/ckpt.tmp')
+                torch.save({'model': model.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'step': step, 'plan': PLAN}, f'{CKPT}/ckpt.tmp')
                 os.replace(f'{CKPT}/ckpt.tmp', f'{CKPT}/ckpt.pt')
             dist.barrier()
         if rank == 0 and (step % 10 == 0 or step == 1):

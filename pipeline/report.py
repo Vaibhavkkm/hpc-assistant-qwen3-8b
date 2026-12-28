@@ -26,6 +26,10 @@ for n in ('e8_x1', 'e8_x2', 'e8_x3', 'e8_soup'):
         top, best = res[n + '_on'], n
 if os.path.exists(f'{CP}/8b/WINNER'):  # a night round confirmed by two measurements (run_night.sh)
     best = open(f'{CP}/8b/WINNER').read().strip()
+final = f'{CP}/8b/final/FINAL_MODEL'  # for finalize.sh and run_prod.sh; not in the report, which is published
+os.makedirs(os.path.dirname(final), exist_ok=True)
 if best:
     print('Published weights:', best)
-    print('FINAL_MODEL', f'{CP}/exp8b/{best}/model')
+    open(final, 'w').write(f'{CP}/exp8b/{best}/model\n')
+elif os.path.exists(final):
+    os.remove(final)
